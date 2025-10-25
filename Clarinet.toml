@@ -9,6 +9,10 @@ requirements = []
 path = 'contracts/Transparent-Public-Pension-System.clar'
 clarity_version = 3
 epoch = 3.1
+[contracts.beneficiary-registry]
+path = 'contracts/beneficiary-registry.clar'
+clarity_version = 3
+epoch = 3.1
 [repl.analysis]
 passes = ['check_checker']
 
