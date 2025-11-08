@@ -1,0 +1,27 @@
+[project]
+name = 'Transparent-Public-Pension-System'
+description = ''
+authors = []
+telemetry = true
+cache_dir = '.\.cache'
+requirements = []
+[contracts.Transparent-Public-Pension-System]
+path = 'contracts/Transparent-Public-Pension-System.clar'
+clarity_version = 3
+epoch = 3.1
+[contracts.beneficiary-registry]
+path = 'contracts/beneficiary-registry.clar'
+clarity_version = 3
+epoch = 3.1
+[repl.analysis]
+passes = ['check_checker']
+
+[repl.analysis.check_checker]
+strict = false
+trusted_sender = false
+trusted_caller = false
+callee_filter = false
+
+[repl.remote_data]
+enabled = false
+api_url = 'https://api.hiro.so'
