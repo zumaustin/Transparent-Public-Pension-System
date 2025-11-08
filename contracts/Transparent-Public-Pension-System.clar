@@ -8,6 +8,8 @@
 (define-constant err-already-claimed (err u106))
 (define-constant err-future-date (err u107))
 (define-constant err-invalid-participant (err u108))
+(define-constant err-withdrawal-limit (err u109))
+(define-constant err-cooldown-period (err u110))
 
 (define-data-var next-participant-id uint u1)
 (define-data-var total-contributions uint u0)
@@ -15,6 +17,8 @@
 (define-data-var minimum-contribution uint u1000000)
 (define-data-var retirement-age uint u65)
 (define-data-var contribution-multiplier uint u150)
+(define-data-var early-withdrawal-penalty uint u2000)
+(define-data-var withdrawal-cooldown-blocks uint u4380)
 
 (define-map participants
     { participant-id: uint }
@@ -47,6 +51,23 @@
 )
 
 (define-map participant-contribution-count
+    { participant-id: uint }
+    { count: uint }
+)
+
+(define-map withdrawal-history
+    {
+        participant-id: uint,
+        withdrawal-id: uint,
+    }
+    {
+        amount: uint,
+        penalty: uint,
+        block-height: uint,
+    }
+)
+
+(define-map participant-withdrawal-count
     { participant-id: uint }
     { count: uint }
 )
@@ -143,6 +164,39 @@
     (map-get? annual-fund-status { year: year })
 )
 
+(define-read-only (get-withdrawal
+        (participant-id uint)
+        (withdrawal-id uint)
+    )
+    (map-get? withdrawal-history {
+        participant-id: participant-id,
+        withdrawal-id: withdrawal-id,
+    })
+)
+
+(define-read-only (get-participant-withdrawal-count (participant-id uint))
+    (default-to u0
+        (get count
+            (map-get? participant-withdrawal-count { participant-id: participant-id })
+        ))
+)
+
+(define-read-only (calculate-early-withdrawal-amount
+        (participant-id uint)
+        (requested-amount uint)
+    )
+    (let (
+            (penalty-amount (/ (* requested-amount (var-get early-withdrawal-penalty)) u10000))
+            (net-amount (- requested-amount penalty-amount))
+        )
+        {
+            gross: requested-amount,
+            penalty: penalty-amount,
+            net: net-amount,
+        }
+    )
+)
+
 (define-public (register-participant (birth-year uint))
     (let (
             (caller tx-sender)
@@ -169,6 +223,8 @@
         (map-set participant-lookup { wallet: caller } { participant-id: new-id })
 
         (map-set participant-contribution-count { participant-id: new-id } { count: u0 })
+
+        (map-set participant-withdrawal-count { participant-id: new-id } { count: u0 })
 
         (var-set next-participant-id (+ new-id u1))
         (ok new-id)
@@ -303,6 +359,87 @@
             total-benefits: current-benefits,
             active-participants: current-participants,
         })
+        (ok true)
+    )
+)
+
+(define-public (early-withdrawal (amount uint))
+    (let (
+            (caller tx-sender)
+            (current-block stacks-block-height)
+        )
+        (asserts! (> amount u0) err-invalid-amount)
+
+        (match (map-get? participant-lookup { wallet: caller })
+            lookup-data (let (
+                    (participant-id (get participant-id lookup-data))
+                    (participant-data (unwrap! (get-participant participant-id) err-not-found))
+                    (total-contributed (get total-contributed participant-data))
+                    (last-contribution-block (get last-contribution-block participant-data))
+                    (withdrawal-count (get-participant-withdrawal-count participant-id))
+                    (new-withdrawal-count (+ withdrawal-count u1))
+                    (max-withdrawal (/ total-contributed u2))
+                    (penalty-amount (/ (* amount (var-get early-withdrawal-penalty)) u10000))
+                    (net-amount (- amount penalty-amount))
+                )
+                (asserts! (get is-active participant-data) err-not-eligible)
+                (asserts! (not (is-eligible-for-retirement participant-id))
+                    err-not-eligible
+                )
+                (asserts! (<= amount max-withdrawal) err-withdrawal-limit)
+                (asserts!
+                    (>= (- current-block last-contribution-block)
+                        (var-get withdrawal-cooldown-blocks)
+                    )
+                    err-cooldown-period
+                )
+                (asserts! (>= (get-fund-balance) net-amount)
+                    err-insufficient-funds
+                )
+
+                (try! (as-contract (stx-transfer? net-amount tx-sender caller)))
+
+                (map-set withdrawal-history {
+                    participant-id: participant-id,
+                    withdrawal-id: new-withdrawal-count,
+                } {
+                    amount: amount,
+                    penalty: penalty-amount,
+                    block-height: current-block,
+                })
+
+                (map-set participants { participant-id: participant-id }
+                    (merge participant-data { total-contributed: (- total-contributed amount) })
+                )
+
+                (map-set participant-withdrawal-count { participant-id: participant-id } { count: new-withdrawal-count })
+
+                (var-set total-contributions
+                    (- (var-get total-contributions) amount)
+                )
+                (ok net-amount)
+            )
+            err-not-found
+        )
+    )
+)
+
+(define-public (update-early-withdrawal-penalty (new-penalty uint))
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (and (>= new-penalty u1000) (<= new-penalty u5000))
+            err-invalid-amount
+        )
+        (var-set early-withdrawal-penalty new-penalty)
+        (ok true)
+    )
+)
+
+(define-public (update-withdrawal-cooldown (new-blocks uint))
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (>= new-blocks u1440) err-invalid-amount)
+        (var-set withdrawal-cooldown-blocks new-blocks)
         (ok true)
     )
 )
